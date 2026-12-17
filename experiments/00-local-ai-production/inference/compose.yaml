@@ -1,0 +1,40 @@
+# Phase 1: one small model served by vLLM on the DGX Spark.
+# Values come from .env (copy .env.example). Nothing here is host-specific.
+name: exp00
+
+services:
+  vllm:
+    image: ${VLLM_IMAGE:?set VLLM_IMAGE in .env}
+    container_name: exp00-vllm
+    restart: unless-stopped
+    ipc: host                 # vLLM uses shared memory between workers
+    # Loopback only for now. Phase 4 decides how metrics leave the box.
+    ports:
+      - "127.0.0.1:${VLLM_PORT:-8000}:8000"
+    volumes:
+      # Reuse the host Hugging Face cache so weights download once.
+      - ${HF_CACHE_DIR:-~/.cache/huggingface}:/root/.cache/huggingface
+    environment:
+      - HF_TOKEN=${HF_TOKEN:-}
+    entrypoint: ["vllm", "serve"]
+    command:
+      - ${MODEL_ID:?set MODEL_ID in .env}
+      - --served-model-name=${SERVED_MODEL_NAME:-local-model}
+      - --host=0.0.0.0
+      - --port=8000
+      # GB10 shares one memory pool between CPU and GPU, so keep this low.
+      - --gpu-memory-utilization=${GPU_MEMORY_UTILIZATION:-0.2}
+      - --max-model-len=${MAX_MODEL_LEN:-8192}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 900s      # first start downloads the model (slow on 100 Mbps)
