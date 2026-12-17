@@ -1,4 +1,4 @@
-# Engineering Learning
+# Homelab Experiments
 
 Hands-on experiments from my homelab: running AI locally, DevOps, Kubernetes
 and system design. Each experiment has its own folder with the code, results
