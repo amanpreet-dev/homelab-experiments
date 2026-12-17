@@ -1,1 +1,51 @@
-.obsidian
+# --- OS / editor ---
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+
+# --- Obsidian (vault config stays local) ---
+.obsidian/
+
+# --- Secrets: never commit these ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+*.kubeconfig
+kubeconfig
+secrets/
+*.secret
+*.tfvars
+!*.tfvars.example
+*.tfstate
+*.tfstate.*
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# --- Node ---
+node_modules/
+
+# --- Models, data and large outputs ---
+*.gguf
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.onnx
+models/
+data/raw/
+results/raw/
+*.log
