@@ -19,8 +19,8 @@ Run a local LLM on home hardware the way you would run it in production, and wri
 | 0 | Environment validation | done (2026-12-17) |
 | 1 | Serve one small model with vLLM | done (2026-12-17) |
 | 2 | Inference baseline | done (2026-12-18) |
-| 3 | Inference metrics | next |
-| 4 | Prometheus on a separate monitoring node | planned |
+| 3 | Inference metrics | done (2026-12-18) |
+| 4 | Prometheus on a separate monitoring node | next |
 | 5 | Grafana dashboard | planned |
 | 6 | Alerts | planned |
 | 7 | Failure injection | planned |
@@ -80,6 +80,24 @@ What this says:
   are cut off. That's fine for timing, and it's recorded in the CSV as
   `finish_reason=length`.
 
+## Phase 3 notes
+
+Full mapping of the plan's metrics to real ones: [`metrics.md`](metrics.md).
+
+- vLLM's `/metrics` already covers requests, latency histograms (including
+  time to first token and time between tokens) and token counts.
+- GPU and host metrics come from [`exporters/`](exporters/): node_exporter,
+  plus a ~100-line Python script that writes `nvidia-smi` readings to a file
+  node_exporter serves. Only 9 of the 17 GPU fields I probed return a value
+  on GB10. All the memory fields come back `[N/A]`.
+- node_exporter's `cpufreq` collector never returns on the Spark, and
+  because it runs inside every scrape, the whole `/metrics` request hung.
+  I found it by adding collectors to one request one at a time until it
+  stuck, then turned it off. The full scrape now takes 46 ms.
+- Under a baseline run the GPU went from 0% to 96% utilisation, about
+  11 W to 37 W, and 35 °C to 58 °C. About 90 seconds after the run it
+  was back to 11 W and 43 °C.
+
 ## Run it (phase 1)
 
 On the inference node:
@@ -110,6 +128,16 @@ request: time to first token, total time, token counts, output tokens per
 second, mean time between tokens, and peak GPU utilisation, temperature,
 power, vLLM GPU memory, average CPU and peak host memory during the request.
 Run it at least twice to check that the numbers repeat.
+
+## Run it (phase 3: exporters)
+
+On the inference node:
+
+```bash
+cd exporters
+docker compose up -d
+curl -s 127.0.0.1:9100/metrics | grep -E '^gpu_'
+```
 
 ## Results
 

@@ -1,0 +1,46 @@
+# Phase 3: host and GPU metrics on the inference node.
+# node_exporter serves host metrics plus the GPU file written by gpu-metrics.
+# Both stay on loopback; phase 4 decides how the monitoring node reads them.
+name: exp00-exporters
+
+services:
+  node-exporter:
+    image: prom/node-exporter:${NODE_EXPORTER_VERSION:-v1.12.0}
+    container_name: exp00-node-exporter
+    restart: unless-stopped
+    network_mode: host        # real host network stats, not the container's
+    pid: host
+    volumes:
+      - /:/host:ro,rslave
+      - gpu-textfile:/textfile:ro
+    command:
+      - --path.rootfs=/host
+      - --web.listen-address=127.0.0.1:${NODE_EXPORTER_PORT:-9100}
+      - --collector.textfile.directory=/textfile
+      # On the DGX Spark, reading CPU frequency from sysfs hangs, which hangs
+      # the whole scrape. Found by adding collectors one at a time.
+      - --no-collector.cpufreq
+
+  gpu-metrics:
+    image: python:3.15-slim
+    container_name: exp00-gpu-metrics
+    restart: unless-stopped
+    network_mode: none        # it only writes a file
+    environment:
+      - INTERVAL_SECONDS=${GPU_INTERVAL_SECONDS:-15}
+      - OUT_FILE=/textfile/gpu.prom
+      - NVIDIA_DRIVER_CAPABILITIES=utility   # nvidia-smi only, no CUDA
+    volumes:
+      - ./gpu_metrics.py:/app/gpu_metrics.py:ro
+      - gpu-textfile:/textfile
+    command: ["python3", "-u", "/app/gpu_metrics.py"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+volumes:
+  gpu-textfile:

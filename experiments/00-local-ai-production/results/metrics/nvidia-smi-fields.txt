@@ -1,0 +1,17 @@
+utilization.gpu                          0
+utilization.memory                       0
+temperature.gpu                          35
+temperature.memory                       N/A
+power.draw                               10.51
+power.draw.instant                       11.32
+power.limit                              [N/A]
+enforced.power.limit                     [N/A]
+clocks.sm                                2411
+clocks.max.sm                            3003
+clocks.mem                               [N/A]
+pstate                                   P0
+fan.speed                                [N/A]
+clocks_event_reasons.active              0x0000000000000000
+memory.used                              [N/A]
+memory.total                             [N/A]
+ecc.errors.uncorrected.volatile.total    [N/A]
