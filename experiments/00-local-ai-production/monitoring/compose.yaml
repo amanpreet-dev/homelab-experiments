@@ -1,4 +1,4 @@
-# Phase 4: Prometheus on the monitoring node.
+# Phases 4 and 5: Prometheus and Grafana on the monitoring node.
 # It pulls metrics from the inference node's metrics gateway every 15 s.
 name: exp00-monitoring
 
@@ -23,5 +23,30 @@ services:
       - --storage.tsdb.retention.time=30d
       - --storage.tsdb.retention.size=20GB
 
+  grafana:
+    image: grafana/grafana:${GRAFANA_VERSION:-13.4.0}
+    container_name: exp00-grafana
+    restart: unless-stopped
+    depends_on: [prometheus]
+    # Loopback only. Open it from the laptop with: ssh -L 3000:127.0.0.1:3000 <monitoring-node>
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD__FILE=/run/secrets/grafana-admin-password
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_AUTH_ANONYMOUS_ENABLED=false
+      - GF_ANALYTICS_REPORTING_ENABLED=false
+      - GF_ANALYTICS_CHECK_FOR_UPDATES=false
+      - GF_NEWS_NEWS_FEED_ENABLED=false
+    volumes:
+      # Data source and dashboard come from files in this repo, not from clicks.
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/etc/grafana/dashboards:ro
+      # Must be readable by uid 472 (the "grafana" user).
+      - ./secrets/grafana-admin-password:/run/secrets/grafana-admin-password:ro
+      - grafana-data:/var/lib/grafana
+
 volumes:
   prometheus-data:
+  grafana-data:

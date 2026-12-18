@@ -1,0 +1,12 @@
+# yaml-language-server: $schema=none
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    type: prometheus
+    uid: prometheus # the dashboard refers to this uid
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 15s # matches the scrape interval

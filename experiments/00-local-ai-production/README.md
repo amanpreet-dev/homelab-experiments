@@ -21,8 +21,8 @@ Run a local LLM on home hardware the way you would run it in production, and wri
 | 2 | Inference baseline | done (2026-12-18) |
 | 3 | Inference metrics | done (2026-12-18) |
 | 4 | Prometheus on a separate monitoring node | done (2026-12-18) |
-| 5 | Grafana dashboard | next |
-| 6 | Alerts | planned |
+| 5 | Grafana dashboard | done (2026-12-18) |
+| 6 | Alerts | next |
 | 7 | Failure injection | planned |
 
 ## Phase 0 notes
@@ -127,6 +127,33 @@ failed loudly. The targets folder failed quietly: Prometheus just found
 no targets and only said so in its log. It also didn't notice the fix
 until a restart, because the file watch had failed at startup.
 
+## Phase 5 notes
+
+Grafana 13.4 runs next to Prometheus on the monitoring node, on
+`127.0.0.1:3000` only. Nothing in it was clicked together: the data
+source, the folder and the dashboard all come from files under
+[`monitoring/grafana/`](monitoring/grafana/), so a fresh `docker compose up`
+gives the same Grafana every time.
+
+- One dashboard, "Local AI on DGX Spark", 26 panels in six rows:
+  overview, inference, model, GPU, system, monitoring health. Each
+  panel's description is the question it answers ("Is the GPU slowing
+  itself down?").
+- The admin password is read from a git-ignored file
+  (`GF_SECURITY_ADMIN_PASSWORD__FILE`), not from an env var in compose.
+  Sign-up and anonymous access are off.
+- To look at it from a laptop I use an SSH tunnel
+  (`ssh -L 3000:127.0.0.1:3000 ...`), so the port never opens on the LAN.
+- GPU memory has no panel. On the GB10 it is shared with the CPU and
+  nvidia-smi reports it as N/A, so "Memory used (CPU + GPU)" uses host memory and
+  vLLM's KV cache usage instead.
+
+With one baseline run going through, every panel had data. A few numbers
+from that run: TTFT p50 about 50 ms (p95 about 60 ms), time between tokens
+p50 about 37 ms, roughly 24 tokens/s, prefix cache hits 70 to 83 %, KV
+cache under 1 % (one request at a time), GPU 96 % at about 36 W and up to
+54 °C, no clock slowdown. Prometheus scrapes take 10 to 50 ms.
+
 ## Run it (phase 1)
 
 On the inference node:
@@ -167,6 +194,26 @@ cd exporters
 docker compose up -d
 curl -s 127.0.0.1:9100/metrics | grep -E '^gpu_'
 ```
+
+## Run it (phases 4 and 5: Prometheus and Grafana)
+
+On the monitoring node, in `monitoring/` (secrets and target file set up as
+described in the phase 4 notes):
+
+```bash
+docker compose up -d
+```
+
+From the laptop, open both UIs through SSH:
+
+```bash
+ssh -L 9090:127.0.0.1:9090 -L 3000:127.0.0.1:3000 <monitoring-node>
+```
+
+Grafana is at `http://localhost:3000`. The data source and the
+"Local AI on DGX Spark" dashboard are loaded from
+[`monitoring/grafana/`](monitoring/grafana/), so there is nothing to click
+together by hand. Every panel's description says which question it answers.
 
 ## Results
 
