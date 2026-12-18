@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "notes": "Fixed prompts for the phase 2 baseline. Do not edit in place: add a new version and record why.",
+  "prompts": [
+    {
+      "id": "short",
+      "max_tokens": 64,
+      "messages": [{"role": "user", "content": "Name three Linux commands for checking disk usage. Just the commands, one per line."}]
+    },
+    {
+      "id": "medium",
+      "max_tokens": 256,
+      "messages": [{"role": "user", "content": "Explain in one paragraph what a reverse proxy does and why a small team would put one in front of a web app."}]
+    },
+    {
+      "id": "long",
+      "max_tokens": 1024,
+      "messages": [{"role": "user", "content": "Write a step-by-step guide for setting up automated nightly backups of a PostgreSQL database on Ubuntu to a second disk. Cover the tools, the schedule, retention, how to test a restore, and how to get alerted if a backup fails."}]
+    },
+    {
+      "id": "technical",
+      "max_tokens": 512,
+      "messages": [{"role": "user", "content": "A Kubernetes pod is stuck in CrashLoopBackOff. List the commands you would run, in order, to find the cause, and say what you are looking for in each one."}]
+    },
+    {
+      "id": "structured",
+      "max_tokens": 256,
+      "messages": [{"role": "user", "content": "Return only JSON, no other text. Describe a server with these keys: hostname (string), cpu_cores (integer), memory_gb (integer), roles (array of strings), healthy (boolean). Use made-up values."}]
+    }
+  ]
+}

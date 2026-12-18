@@ -18,8 +18,8 @@ Run a local LLM on home hardware the way you would run it in production, and wri
 |------:|------|--------|
 | 0 | Environment validation | done (2026-12-17) |
 | 1 | Serve one small model with vLLM | done (2026-12-17) |
-| 2 | Inference baseline | next |
-| 3 | Inference metrics | planned |
+| 2 | Inference baseline | done (2026-12-18) |
+| 3 | Inference metrics | next |
 | 4 | Prometheus on a separate monitoring node | planned |
 | 5 | Grafana dashboard | planned |
 | 6 | Alerts | planned |
@@ -46,6 +46,40 @@ Things that tripped me up:
 
 - `nvidia-smi` can't show total GPU memory on GB10, but it does show per-process memory. That gives a usable number for the vLLM process.
 
+## Phase 2 notes
+
+Two baseline runs on 2026-12-18, 30 measured requests plus 10 warm-ups,
+0 errors. The two runs agree within about 0.5%. Raw data:
+[`results/baseline/`](results/baseline/).
+
+Medians across both runs (Qwen3-4B, one request at a time):
+
+| Prompt | In tokens | Out tokens | Time to first token | Total | Output speed |
+|--------|----------:|-----------:|--------------------:|------:|-------------:|
+| short | 29 | 13 | 47 ms | 0.54 s | 26.6 tok/s |
+| medium | 37 | 84 | 47 ms | 3.47 s | 24.6 tok/s |
+| long | 60 | 1024 (limit) | 47 ms | 42.7 s | 24.0 tok/s |
+| technical | 49 | 512 (limit) | 54 ms | 21.4 s | 24.0 tok/s |
+| structured | 56 | 46 | 47 ms | 1.92 s | 24.6 tok/s |
+
+While generating, the GPU sat at 96% utilisation, drew about 37 W and
+peaked at 58 °C. CPU stayed around 1%. vLLM held 23,889 MiB of GPU memory,
+and host memory in use stayed at 30 GiB.
+
+What this says:
+
+- The first token arrives in about 50 ms no matter the prompt. Short
+  prompts don't cost much to read in.
+- After that, it's a steady ~24 tokens per second. A long answer is slow
+  because it's long, not because anything is struggling.
+- My guess (not measured): every new token means reading the model's
+  ~8 GB of weights from memory. At the Spark's ~273 GB/s, that caps this
+  model at roughly 34 tok/s, so 24 is about 70% of the ceiling. A bigger
+  model will be slower. A quantized one should be faster.
+- The long and technical prompts hit their token limit, so their answers
+  are cut off. That's fine for timing, and it's recorded in the CSV as
+  `finish_reason=length`.
+
 ## Run it (phase 1)
 
 On the inference node:
@@ -57,6 +91,25 @@ docker compose up -d
 docker compose logs -f vllm # wait for "Application startup complete"
 ../scripts/phase1-smoke-test.sh
 ```
+
+## Run it (phase 2: baseline)
+
+Five fixed prompts in [`baseline/prompts.json`](baseline/prompts.json):
+short, medium, long, technical and structured (JSON). Each prompt gets one
+warm-up request (recorded, flagged, left out of the summary) and three
+measured runs, sent one at a time with `temperature 0` and a fixed seed.
+
+On the inference node, with the model running:
+
+```bash
+python3 scripts/phase2-baseline.py --runs 3
+```
+
+Each run writes `results/baseline/baseline-<UTC time>.csv` with one row per
+request: time to first token, total time, token counts, output tokens per
+second, mean time between tokens, and peak GPU utilisation, temperature,
+power, vLLM GPU memory, average CPU and peak host memory during the request.
+Run it at least twice to check that the numbers repeat.
 
 ## Results
 
