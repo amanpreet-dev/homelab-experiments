@@ -1,0 +1,28 @@
+global:
+  scrape_interval: 15s
+  # A hung exporter must show up as a failed scrape, not as silence.
+  scrape_timeout: 10s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+        labels:
+          instance: monitoring
+
+  - job_name: vllm
+    metrics_path: /metrics/vllm
+    basic_auth:
+      username: prometheus
+      password_file: /etc/prometheus/secrets/spark-metrics-password
+    file_sd_configs:
+      - files: [/etc/prometheus/targets/spark.yml]
+
+  - job_name: node
+    metrics_path: /metrics/node
+    basic_auth:
+      username: prometheus
+      password_file: /etc/prometheus/secrets/spark-metrics-password
+    file_sd_configs:
+      - files: [/etc/prometheus/targets/spark.yml]

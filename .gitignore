@@ -49,3 +49,7 @@ models/
 data/raw/
 results/raw/
 *.log
+
+# - Monitoring --
+monitoring/targets/*.yml
+!monitoring/targets/*.yml.example

@@ -1,0 +1,16 @@
+# Metrics gateway on the inference node.
+# The only port the monitoring node can reach. It exposes two read-only
+# paths behind basic auth and nothing else: not the vLLM API, not the
+# exporters' other pages.
+server {
+    listen ${METRICS_LISTEN};
+    server_tokens off;
+
+    auth_basic           "metrics";
+    auth_basic_user_file /etc/nginx/htpasswd;
+
+    location = /metrics/vllm { proxy_pass http://127.0.0.1:8000/metrics; }
+    location = /metrics/node { proxy_pass http://127.0.0.1:9100/metrics; }
+
+    location / { return 404; }
+}

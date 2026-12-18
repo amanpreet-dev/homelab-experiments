@@ -1,0 +1,5 @@
+# Copy to spark.yml (git-ignored) and put in the inference node's LAN address.
+# Setting `instance` keeps the IP out of labels, dashboards and screenshots.
+- targets: ["192.0.2.20:9180"]
+  labels:
+    instance: spark

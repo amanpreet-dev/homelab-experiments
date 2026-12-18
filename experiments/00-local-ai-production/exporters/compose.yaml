@@ -1,6 +1,6 @@
 # Phase 3: host and GPU metrics on the inference node.
 # node_exporter serves host metrics plus the GPU file written by gpu-metrics.
-# Both stay on loopback; phase 4 decides how the monitoring node reads them.
+# Both stay on loopback. metrics-gateway (phase 4) is the only thing on the LAN.
 name: exp00-exporters
 
 services:
@@ -17,7 +17,7 @@ services:
       - --path.rootfs=/host
       - --web.listen-address=127.0.0.1:${NODE_EXPORTER_PORT:-9100}
       - --collector.textfile.directory=/textfile
-      # On the DGX Spark, reading CPU frequency from sysfs hangs, which hangs
+      # On the DGX Spark the cpufreq collector never returns, which hangs
       # the whole scrape. Found by adding collectors one at a time.
       - --no-collector.cpufreq
 
@@ -41,6 +41,18 @@ services:
             - driver: nvidia
               count: all
               capabilities: [gpu]
+
+  metrics-gateway:
+    image: nginx:${NGINX_VERSION:-stable-alpine}
+    container_name: exp00-metrics-gateway
+    restart: unless-stopped
+    network_mode: host        # needs to reach the loopback-only endpoints
+    environment:
+      # LAN address only, never 0.0.0.0. Set SPARK_LAN_IP in exporters/.env.
+      - METRICS_LISTEN=${SPARK_LAN_IP:?set SPARK_LAN_IP in .env}:${METRICS_GATEWAY_PORT:-9180}
+    volumes:
+      - ./gateway/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./secrets/htpasswd:/etc/nginx/htpasswd:ro
 
 volumes:
   gpu-textfile:

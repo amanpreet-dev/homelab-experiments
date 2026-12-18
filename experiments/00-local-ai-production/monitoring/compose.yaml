@@ -1,0 +1,27 @@
+# Phase 4: Prometheus on the monitoring node.
+# It pulls metrics from the inference node's metrics gateway every 15 s.
+name: exp00-monitoring
+
+services:
+  prometheus:
+    image: prom/prometheus:${PROMETHEUS_VERSION:-v3.13.7}
+    container_name: exp00-prometheus
+    restart: unless-stopped
+    # Loopback only. Open it from the laptop with: ssh -L 9090:127.0.0.1:9090 <monitoring-node>
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./targets:/etc/prometheus/targets:ro
+      - ./secrets/spark-metrics-password:/etc/prometheus/secrets/spark-metrics-password:ro
+      # A host path (e.g. a dedicated LVM volume) or, by default, a Docker volume.
+      # The directory must be owned by 65534 (the "nobody" user Prometheus runs as).
+      - ${PROMETHEUS_DATA:-prometheus-data}:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+      - --storage.tsdb.retention.size=20GB
+
+volumes:
+  prometheus-data:

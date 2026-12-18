@@ -20,8 +20,8 @@ Run a local LLM on home hardware the way you would run it in production, and wri
 | 1 | Serve one small model with vLLM | done (2026-12-17) |
 | 2 | Inference baseline | done (2026-12-18) |
 | 3 | Inference metrics | done (2026-12-18) |
-| 4 | Prometheus on a separate monitoring node | next |
-| 5 | Grafana dashboard | planned |
+| 4 | Prometheus on a separate monitoring node | done (2026-12-18) |
+| 5 | Grafana dashboard | next |
 | 6 | Alerts | planned |
 | 7 | Failure injection | planned |
 
@@ -97,6 +97,35 @@ Full mapping of the plan's metrics to real ones: [`metrics.md`](metrics.md).
 - Under a baseline run the GPU went from 0% to 96% utilisation, about
   11 W to 37 W, and 35 °C to 58 °C. About 90 seconds after the run it
   was back to 11 W and 43 °C.
+
+## Phase 4 notes
+
+Prometheus 3.13 (LTS) runs on the monitoring node and pulls from the
+inference node every 15 s. Why pull, and why through a gateway:
+[`decisions.md`](decisions.md).
+
+```text
+monitoring node                         inference node
+Prometheus ──basic auth, :9180──▶ nginx metrics-gateway (LAN IP only)
+                                   ├─ /metrics/vllm ─▶ vLLM        127.0.0.1:8000
+                                   └─ /metrics/node ─▶ node_exporter 127.0.0.1:9100
+                                                         └─ gpu.prom ◀─ gpu-metrics
+```
+
+- The firewall on the inference node allows the gateway port from the
+  monitoring node only. The vLLM API and node_exporter stay on loopback.
+- Targets carry `instance="spark"`, so no IP ends up in labels or
+  dashboards.
+- Prometheus data lives on its own LVM volume, capped at 20 GB / 30 days,
+  so it can't fill the root disk.
+- `scrape_timeout` is 10 s, so a hung exporter (like `cpufreq` in phase 3)
+  shows up as a failed scrape.
+
+What went wrong first: every file and folder I copied over was
+owner-only (`600`/`700`), and Prometheus runs as `nobody`. The config file
+failed loudly. The targets folder failed quietly: Prometheus just found
+no targets and only said so in its log. It also didn't notice the fix
+until a restart, because the file watch had failed at startup.
 
 ## Run it (phase 1)
 
