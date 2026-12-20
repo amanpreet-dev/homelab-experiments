@@ -22,7 +22,7 @@ Run a local LLM on home hardware the way you would run it in production, and wri
 | 3 | Inference metrics | done (2026-12-18) |
 | 4 | Prometheus on a separate monitoring node | done (2026-12-18) |
 | 5 | Grafana dashboard | done (2026-12-18) |
-| 6 | Alerts | next |
+| 6 | Alerts | in progress |
 | 7 | Failure injection | planned |
 
 ## Phase 0 notes
@@ -214,6 +214,29 @@ Grafana is at `http://localhost:3000`. The data source and the
 "Local AI on DGX Spark" dashboard are loaded from
 [`monitoring/grafana/`](monitoring/grafana/), so there is nothing to click
 together by hand. Every panel's description says which question it answers.
+
+## Run it (phase 6: alerts)
+
+The rules are in [`monitoring/rules/exp00-alerts.yml`](monitoring/rules/exp00-alerts.yml),
+with the reason for every threshold in [`decisions.md`](decisions.md).
+They have unit tests. Run them before deploying:
+
+```bash
+cd monitoring
+docker run --rm -v "$PWD/rules:/rules:ro" --entrypoint promtool \
+  prom/prometheus:v3.13.7 test rules /rules/exp00-alerts.test.yml
+```
+
+Then start Alertmanager and reload Prometheus:
+
+```bash
+docker compose up -d
+```
+
+Alertmanager is at `http://localhost:9093` through the SSH tunnel
+(add `-L 9093:127.0.0.1:9093`). Prometheus lists every rule and its
+state under Alerts. The dashboard's "Alerts" table shows anything
+pending or firing.
 
 ## Results
 

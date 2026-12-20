@@ -1496,6 +1496,76 @@
           "mode": "multi"
         }
       }
+    },
+    {
+      "type": "table",
+      "id": 33,
+      "title": "Alerts",
+      "description": "Which alerts are firing or about to fire right now? Empty is good. Rules: monitoring/rules/exp00-alerts.yml.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 24,
+        "x": 0,
+        "y": 59
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "ALERTS{alertstate=~\"firing|pending\"}",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No alerts"
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "severity",
+            "desc": false
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Value": true,
+              "__name__": true,
+              "engine": true,
+              "model_name": true
+            },
+            "indexByName": {
+              "alertname": 0,
+              "severity": 1,
+              "alertstate": 2,
+              "instance": 3,
+              "job": 4
+            },
+            "renameByName": {
+              "alertname": "alert",
+              "alertstate": "state"
+            }
+          }
+        }
+      ]
     }
   ]
 }

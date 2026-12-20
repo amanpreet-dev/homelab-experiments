@@ -1,0 +1,21 @@
+# Phase 6: Alertmanager for experiment 00.
+# No notifications yet (decision 2026-12-20): alerts are visible in the
+# Alertmanager UI and on the Grafana dashboard. To add a channel later,
+# add a receiver and point the route at it.
+
+route:
+  receiver: "null"
+  group_by: [alertname, instance]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+
+receivers:
+  - name: "null"
+
+inhibit_rules:
+  # A critical alert hides its own warning (HostMemoryHigh, HostDiskLow).
+  - source_matchers: [severity="critical"]
+    target_matchers: [severity="warning"]
+    equal: [alertname, instance]
+

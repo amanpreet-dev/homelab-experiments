@@ -1,0 +1,292 @@
+# Phase 6: alert rules for experiment 00.
+# Every threshold comes from the phase 2 and phase 5 baseline, or has its
+# reason written next to it. The full table is in ../../decisions.md.
+#
+# Baseline (Qwen3-4B, one request at a time):
+#   time to first token p95 ~59 ms, ~24 output tokens/s, 0 errors in 40 requests,
+#   GPU peak 58 °C / 37 W / 96 %, host memory ~30 of 121 GiB, CPU ~1 %.
+#
+# Test with: promtool test rules rules/exp00-alerts.test.yml
+
+groups:
+  # ---------------------------------------------------------------------------
+  # Is it up? The three "down" alerts are written so that only one fires:
+  # the gateway serves both jobs, so if both are down the problem is the
+  # gateway, the network or the node itself, not vLLM or node_exporter.
+  # ---------------------------------------------------------------------------
+  - name: exp00-availability
+    rules:
+      - alert: InferenceServiceDown
+        expr: up{job="vllm"} == 0 and on (instance) up{job="node"} == 1
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "vLLM on {{ $labels.instance }} is not answering"
+          description: "The metrics gateway is reachable but vLLM's /metrics is not. The model API is most likely down too."
+
+      - alert: NodeExporterDown
+        expr: up{job="node"} == 0 and on (instance) up{job="vllm"} == 1
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Host and GPU metrics from {{ $labels.instance }} are missing"
+          description: "vLLM still answers through the gateway, but node_exporter does not. GPU, CPU, memory and disk alerts are blind until it is back."
+
+      - alert: InferenceNodeUnreachable
+        expr: up{job="vllm"} == 0 and on (instance) up{job="node"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Nothing on {{ $labels.instance }} answers Prometheus"
+          description: "Both jobs are down. Check the metrics gateway, the firewall, the network and whether the node is powered on."
+
+      # Phase 4 lesson: an unreadable targets file looks exactly like
+      # "no targets", and nothing goes red. This makes that loud.
+      - alert: ScrapeTargetMissing
+        expr: absent(up{job="vllm"}) or absent(up{job="node"})
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Prometheus has no target for job {{ $labels.job }}"
+          description: "The job exists in prometheus.yml but service discovery found nothing. Check targets/spark.yml and its file permissions."
+
+      # node_exporter keeps serving the last gpu.prom even if the gpu-metrics
+      # container stops, so a stopped GPU exporter looks like a frozen GPU.
+      # The timestamp gives it away. 60 s = four missed 15 s updates.
+      - alert: GpuMetricsStale
+        expr: time() - gpu_scrape_timestamp_seconds > 60
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "GPU metrics on {{ $labels.instance }} stopped updating"
+          description: "gpu.prom was last written {{ $value | humanizeDuration }} ago. The gpu-metrics container is probably stopped."
+
+      - alert: GpuMetricsFailing
+        expr: gpu_scrape_success == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "nvidia-smi is failing on {{ $labels.instance }}"
+          description: "The GPU exporter is running but nvidia-smi returns an error. Check the gpu-metrics container logs."
+
+  # ---------------------------------------------------------------------------
+  # Is it fast and correct? Latency alerts only evaluate while there is
+  # traffic: with no requests the rates are 0/0 and nothing fires.
+  # ---------------------------------------------------------------------------
+  - name: exp00-inference
+    rules:
+      # Baseline p95 ~59 ms. 0.25 s is about 4x that and is a histogram
+      # bucket edge, so the estimate is exact at the threshold.
+      - alert: InferenceSlowFirstToken
+        expr: |
+          histogram_quantile(0.95,
+            sum by (instance, le) (rate(vllm:time_to_first_token_seconds_bucket[5m]))
+          ) > 0.25
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Slow first token on {{ $labels.instance }}"
+          description: "p95 time to first token is {{ $value | humanizeDuration }} (baseline about 59 ms)."
+
+      # Uses the mean time between tokens (sum / count), not a percentile,
+      # because the histogram buckets around 40 ms are too coarse.
+      # Baseline ~24 tokens/s. Alert at half of it.
+      - alert: InferenceSlowTokenRate
+        expr: |
+          1 / (
+            sum by (instance) (rate(vllm:inter_token_latency_seconds_sum[5m]))
+            /
+            sum by (instance) (rate(vllm:inter_token_latency_seconds_count[5m]))
+          ) < 12
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Token generation is slow on {{ $labels.instance }}"
+          description: "About {{ $value | printf \"%.1f\" }} tokens/s per request (baseline about 24)."
+
+      # Baseline: 0 errors in 40 requests. "abort" is left out on purpose:
+      # it is usually a client that disconnected, not a server fault.
+      - alert: InferenceErrors
+        expr: |
+          sum by (instance) (rate(vllm:request_success_total{finished_reason="error"}[5m]))
+          /
+          sum by (instance) (rate(vllm:request_success_total[5m]))
+          > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Requests are failing on {{ $labels.instance }}"
+          description: "{{ $value | humanizePercentage }} of finished requests ended with an error over the last 5 minutes."
+
+      # Only API calls count. Prometheus's own scrapes of /metrics would
+      # otherwise hide errors behind a steady stream of 200s.
+      - alert: InferenceHttp5xx
+        expr: |
+          sum by (instance) (rate(http_requests_total{job="vllm", handler=~"/v1/.*", status=~"5.."}[5m]))
+          /
+          sum by (instance) (rate(http_requests_total{job="vllm", handler=~"/v1/.*"}[5m]))
+          > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The model API is returning 5xx on {{ $labels.instance }}"
+          description: "{{ $value | humanizePercentage }} of /v1 requests returned a server error over the last 5 minutes."
+
+      # vLLM only queues when it can't fit another request in the KV cache.
+      # In the baseline nothing ever waited.
+      - alert: InferenceRequestsQueued
+        expr: sum by (instance) (vllm:num_requests_waiting) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Requests are waiting on {{ $labels.instance }}"
+          description: "{{ $value }} request(s) have been queued for 5 minutes. The KV cache or the batch is full."
+
+      # Baseline under 1 %. GPU memory itself can't be read on GB10, so this
+      # and host memory are the "running out of GPU memory" signals.
+      - alert: KvCacheNearlyFull
+        expr: max by (instance) (vllm:kv_cache_usage_perc) > 0.9
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "KV cache above 90 % on {{ $labels.instance }}"
+          description: "KV cache is {{ $value | humanizePercentage }} full. New requests will start to queue."
+
+  # ---------------------------------------------------------------------------
+  # GPU
+  # ---------------------------------------------------------------------------
+  - name: exp00-gpu
+    rules:
+      # Peak in the baseline was 58 °C under steady load. nvidia-smi on GB10
+      # doesn't report a slowdown temperature, so 80 °C is a margin, not a
+      # spec value. GpuThrottled below catches the real limit if it comes first.
+      - alert: GpuHot
+        expr: gpu_temperature_celsius > 80
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "GPU at {{ $value }} °C on {{ $labels.instance }}"
+          description: "Above 80 °C for 5 minutes. The baseline peak was 58 °C."
+
+      # clocks_event_reasons is a bitmask. 0x1 (idle) and 0x2 (application
+      # clock setting) are harmless and add up to 3; every value from 4 up has
+      # a power or thermal slowdown bit set. Baseline: always 0.
+      - alert: GpuThrottled
+        expr: gpu_clock_event_reasons >= 4
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "GPU clocks are being held back on {{ $labels.instance }}"
+          description: "clocks_event_reasons = {{ $value }} (bitmask). 0x4 SW power cap, 0x8 HW slowdown, 0x20 SW thermal, 0x40 HW thermal, 0x80 power brake."
+
+  # ---------------------------------------------------------------------------
+  # Host. Memory on the Spark is shared by CPU and GPU, so this is also the
+  # GPU memory alert.
+  # ---------------------------------------------------------------------------
+  - name: exp00-host
+    rules:
+      # Baseline ~1 %. vLLM barely uses the CPU, so sustained high CPU means
+      # something else is running on the inference node.
+      - alert: HostHighCpu
+        expr: 1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) > 0.9
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "CPU above 90 % on {{ $labels.instance }}"
+          description: "CPU has been {{ $value | humanizePercentage }} busy for 15 minutes (baseline about 1 %)."
+
+      # Baseline ~25 % (30 of 121 GiB, with vLLM capped at 0.2). 85 % leaves
+      # ~18 GiB before the kernel starts killing processes, and the GPU
+      # shares this memory.
+      - alert: HostMemoryHigh
+        expr: 1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes > 0.85
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Memory above 85 % on {{ $labels.instance }}"
+          description: "{{ $value | humanizePercentage }} of unified (CPU + GPU) memory is in use (baseline about 25 %)."
+
+      - alert: HostMemoryHigh
+        expr: 1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes > 0.95
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Memory above 95 % on {{ $labels.instance }}"
+          description: "{{ $value | humanizePercentage }} of unified memory is in use. The OOM killer is close."
+
+      # Root disk is 3.7 TB and 2 % used, so these are about model downloads
+      # and logs filling it, not normal growth.
+      - alert: HostDiskLow
+        expr: node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"} < 0.15
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Root disk below 15 % free on {{ $labels.instance }}"
+          description: "{{ $value | humanizePercentage }} free."
+
+      - alert: HostDiskLow
+        expr: node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"} < 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Root disk below 5 % free on {{ $labels.instance }}"
+          description: "{{ $value | humanizePercentage }} free. Docker and vLLM will start failing to write."
+
+  # ---------------------------------------------------------------------------
+  # Is the monitoring itself working?
+  # ---------------------------------------------------------------------------
+  - name: exp00-monitoring
+    rules:
+      - alert: MonitoringTargetDown
+        expr: up{instance="monitoring"} == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.job }} on the monitoring node is down"
+          description: "Prometheus can't scrape {{ $labels.job }}."
+
+      - alert: PrometheusConfigReloadFailed
+        expr: prometheus_config_last_reload_successful == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Prometheus is running an old config"
+          description: "The last config reload failed. Check the Prometheus logs."
+
+      - alert: PrometheusRuleFailures
+        expr: increase(prometheus_rule_evaluation_failures_total[10m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Rule group {{ $labels.rule_group }} is failing to evaluate"
+          description: "Some alert rules are not being checked."
+
+      - alert: AlertmanagerNotConnected
+        expr: prometheus_notifications_alertmanagers_discovered < 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Prometheus has no Alertmanager"
+          description: "Alerts still show in Prometheus, but nothing will be routed."

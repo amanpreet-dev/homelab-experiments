@@ -1,4 +1,4 @@
-# Phases 4 and 5: Prometheus and Grafana on the monitoring node.
+# Phases 4, 5 and 6: Prometheus, Grafana and Alertmanager on the monitoring node.
 # It pulls metrics from the inference node's metrics gateway every 15 s.
 name: exp00-monitoring
 
@@ -13,6 +13,8 @@ services:
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./targets:/etc/prometheus/targets:ro
+      # Reload rules without a restart: docker compose kill -s SIGHUP prometheus
+      - ./rules:/etc/prometheus/rules:ro
       - ./secrets/spark-metrics-password:/etc/prometheus/secrets/spark-metrics-password:ro
       # A host path (e.g. a dedicated LVM volume) or, by default, a Docker volume.
       # The directory must be owned by 65534 (the "nobody" user Prometheus runs as).
@@ -22,6 +24,22 @@ services:
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=30d
       - --storage.tsdb.retention.size=20GB
+
+  alertmanager:
+    image: prom/alertmanager:${ALERTMANAGER_VERSION:-v0.35.1}
+    container_name: exp00-alertmanager
+    restart: unless-stopped
+    # Loopback only. Open it from the laptop with: ssh -L 9093:127.0.0.1:9093 <monitoring-node>
+    ports:
+      - "127.0.0.1:9093:9093"
+    volumes:
+      - ./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager-data:/alertmanager
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      # Single instance: turn off clustering so it doesn't look for peers.
+      - --cluster.listen-address=
 
   grafana:
     image: grafana/grafana:${GRAFANA_VERSION:-13.4.0}
@@ -50,3 +68,4 @@ services:
 volumes:
   prometheus-data:
   grafana-data:
+  alertmanager-data:

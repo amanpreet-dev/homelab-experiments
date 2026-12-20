@@ -1,0 +1,256 @@
+# Unit tests for the phase 6 alert rules.
+# Run: promtool test rules rules/exp00-alerts.test.yml
+# (or in Docker, see the experiment README)
+rule_files:
+  - exp00-alerts.yml
+
+evaluation_interval: 15s
+
+tests:
+  # A healthy node at baseline values must not raise anything.
+  - name: baseline is quiet
+    interval: 15s
+    input_series:
+      - series: 'up{job="vllm", instance="spark"}'
+        values: '1x80'
+      - series: 'up{job="node", instance="spark"}'
+        values: '1x80'
+      - series: 'gpu_scrape_timestamp_seconds{instance="spark", job="node"}'
+        values: '0+15x80'
+      - series: 'gpu_temperature_celsius{instance="spark", job="node", gpu="0"}'
+        values: '58x80'
+      - series: 'gpu_clock_event_reasons{instance="spark", job="node", gpu="0"}'
+        values: '0x80'
+      - series: 'node_memory_MemAvailable_bytes{instance="spark", job="node"}'
+        values: '91x80'
+      - series: 'node_memory_MemTotal_bytes{instance="spark", job="node"}'
+        values: '121x80'
+      # ~24 tokens/s: 360 tokens and 15 s of gaps per 15 s step
+      - series: 'vllm:inter_token_latency_seconds_count{instance="spark", job="vllm"}'
+        values: '0+360x80'
+      - series: 'vllm:inter_token_latency_seconds_sum{instance="spark", job="vllm"}'
+        values: '0+15x80'
+    alert_rule_test:
+      - {eval_time: 15m, alertname: InferenceServiceDown, exp_alerts: []}
+      - {eval_time: 15m, alertname: InferenceNodeUnreachable, exp_alerts: []}
+      - {eval_time: 15m, alertname: ScrapeTargetMissing, exp_alerts: []}
+      - {eval_time: 15m, alertname: GpuMetricsStale, exp_alerts: []}
+      - {eval_time: 15m, alertname: GpuHot, exp_alerts: []}
+      - {eval_time: 15m, alertname: GpuThrottled, exp_alerts: []}
+      - {eval_time: 15m, alertname: HostMemoryHigh, exp_alerts: []}
+      - {eval_time: 15m, alertname: InferenceSlowTokenRate, exp_alerts: []}
+
+  # Phase 7 test 1: stop vLLM, the gateway and node_exporter keep running.
+  - name: vllm down, node up
+    interval: 15s
+    input_series:
+      - series: 'up{job="vllm", instance="spark"}'
+        values: '1x4 0x20'
+      - series: 'up{job="node", instance="spark"}'
+        values: '1x24'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: InferenceServiceDown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: InferenceServiceDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: vllm, instance: spark}
+            exp_annotations:
+              summary: "vLLM on spark is not answering"
+              description: "The metrics gateway is reachable but vLLM's /metrics is not. The model API is most likely down too."
+      - {eval_time: 3m, alertname: InferenceNodeUnreachable, exp_alerts: []}
+      - {eval_time: 3m, alertname: NodeExporterDown, exp_alerts: []}
+
+  # Phase 7 test 2: stop node_exporter, vLLM keeps running.
+  - name: node exporter down, vllm up
+    interval: 15s
+    input_series:
+      - series: 'up{job="vllm", instance="spark"}'
+        values: '1x24'
+      - series: 'up{job="node", instance="spark"}'
+        values: '0x24'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: NodeExporterDown
+        exp_alerts:
+          - exp_labels: {severity: warning, job: node, instance: spark}
+            exp_annotations:
+              summary: "Host and GPU metrics from spark are missing"
+              description: "vLLM still answers through the gateway, but node_exporter does not. GPU, CPU, memory and disk alerts are blind until it is back."
+      - {eval_time: 3m, alertname: InferenceServiceDown, exp_alerts: []}
+
+  # Gateway, network or host gone: one alert, not three.
+  - name: whole node unreachable
+    interval: 15s
+    input_series:
+      - series: 'up{job="vllm", instance="spark"}'
+        values: '0x24'
+      - series: 'up{job="node", instance="spark"}'
+        values: '0x24'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: InferenceNodeUnreachable
+        exp_alerts:
+          - exp_labels: {severity: critical, job: vllm, instance: spark}
+            exp_annotations:
+              summary: "Nothing on spark answers Prometheus"
+              description: "Both jobs are down. Check the metrics gateway, the firewall, the network and whether the node is powered on."
+      - {eval_time: 3m, alertname: InferenceServiceDown, exp_alerts: []}
+      - {eval_time: 3m, alertname: NodeExporterDown, exp_alerts: []}
+
+  # The phase 4 problem: the vllm job has no targets at all.
+  - name: target missing from service discovery
+    interval: 15s
+    input_series:
+      - series: 'up{job="node", instance="spark"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: ScrapeTargetMissing
+        exp_alerts:
+          - exp_labels: {severity: warning, job: vllm}
+            exp_annotations:
+              summary: "Prometheus has no target for job vllm"
+              description: "The job exists in prometheus.yml but service discovery found nothing. Check targets/spark.yml and its file permissions."
+
+  # gpu-metrics stopped: node_exporter keeps serving the old file.
+  - name: gpu metrics stale
+    interval: 15s
+    input_series:
+      - series: 'gpu_scrape_timestamp_seconds{instance="spark", job="node"}'
+        values: '0+15x4 60x20'
+    alert_rule_test:
+      # Writes stop at 1m. Older than 60 s from 2m on, firing about a minute later.
+      - {eval_time: 2m, alertname: GpuMetricsStale, exp_alerts: []}
+      - eval_time: 4m
+        alertname: GpuMetricsStale
+        exp_alerts:
+          - exp_labels: {severity: warning, job: node, instance: spark}
+            exp_annotations:
+              summary: "GPU metrics on spark stopped updating"
+              description: "gpu.prom was last written 3m 0s ago. The gpu-metrics container is probably stopped."
+
+  - name: gpu throttling ignores the idle bit
+    interval: 15s
+    input_series:
+      - series: 'gpu_clock_event_reasons{instance="spark", job="node", gpu="0"}'
+        values: '1x40'
+      - series: 'gpu_clock_event_reasons{instance="spark", job="node", gpu="1"}'
+        values: '64x40'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: GpuThrottled
+        exp_alerts:
+          - exp_labels: {severity: warning, job: node, instance: spark, gpu: "1"}
+            exp_annotations:
+              summary: "GPU clocks are being held back on spark"
+              description: "clocks_event_reasons = 64 (bitmask). 0x4 SW power cap, 0x8 HW slowdown, 0x20 SW thermal, 0x40 HW thermal, 0x80 power brake."
+
+  # 10 tokens/s, under the 12 tokens/s threshold (baseline 24).
+  - name: slow token rate
+    interval: 15s
+    input_series:
+      - series: 'vllm:inter_token_latency_seconds_count{instance="spark", job="vllm"}'
+        values: '0+150x80'
+      - series: 'vllm:inter_token_latency_seconds_sum{instance="spark", job="vllm"}'
+        values: '0+15x80'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: InferenceSlowTokenRate
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: spark}
+            exp_annotations:
+              summary: "Token generation is slow on spark"
+              description: "About 10.0 tokens/s per request (baseline about 24)."
+
+  # Every first token lands between 0.25 s and 0.5 s.
+  - name: slow first token
+    interval: 15s
+    input_series:
+      - series: 'vllm:time_to_first_token_seconds_bucket{instance="spark", job="vllm", le="0.1"}'
+        values: '0x80'
+      - series: 'vllm:time_to_first_token_seconds_bucket{instance="spark", job="vllm", le="0.25"}'
+        values: '0x80'
+      - series: 'vllm:time_to_first_token_seconds_bucket{instance="spark", job="vllm", le="0.5"}'
+        values: '0+1x80'
+      - series: 'vllm:time_to_first_token_seconds_bucket{instance="spark", job="vllm", le="+Inf"}'
+        values: '0+1x80'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: InferenceSlowFirstToken
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: spark}
+            exp_annotations:
+              summary: "Slow first token on spark"
+              description: "p95 time to first token is 487.5ms (baseline about 59 ms)."
+
+  # 1 in 10 requests fails; aborts are not counted.
+  - name: error ratio
+    interval: 15s
+    input_series:
+      - series: 'vllm:request_success_total{instance="spark", job="vllm", finished_reason="error"}'
+        values: '0+1x60'
+      - series: 'vllm:request_success_total{instance="spark", job="vllm", finished_reason="stop"}'
+        values: '0+9x60'
+      - series: 'vllm:request_success_total{instance="spark", job="vllm", finished_reason="abort"}'
+        values: '0+50x60'
+    alert_rule_test:
+      - {eval_time: 11m, alertname: InferenceErrors, exp_alerts: []}
+
+  - name: error ratio without aborts
+    interval: 15s
+    input_series:
+      - series: 'vllm:request_success_total{instance="spark", job="vllm", finished_reason="error"}'
+        values: '0+1x60'
+      - series: 'vllm:request_success_total{instance="spark", job="vllm", finished_reason="stop"}'
+        values: '0+9x60'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: InferenceErrors
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: spark}
+            exp_annotations:
+              summary: "Requests are failing on spark"
+              description: "10% of finished requests ended with an error over the last 5 minutes."
+
+  # Prometheus scrapes of /metrics must not dilute API errors.
+  - name: http 5xx only counts the API
+    interval: 15s
+    input_series:
+      - series: 'http_requests_total{instance="spark", job="vllm", handler="/v1/chat/completions", status="5xx"}'
+        values: '0+1x60'
+      - series: 'http_requests_total{instance="spark", job="vllm", handler="/v1/chat/completions", status="2xx"}'
+        values: '0+1x60'
+      - series: 'http_requests_total{instance="spark", job="vllm", handler="/metrics", status="2xx"}'
+        values: '0+100x60'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: InferenceHttp5xx
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: spark}
+            exp_annotations:
+              summary: "The model API is returning 5xx on spark"
+              description: "50% of /v1 requests returned a server error over the last 5 minutes."
+
+  # 97 % used: both the warning and the critical rule fire.
+  # Alertmanager's inhibit rule then hides the warning.
+  - name: memory nearly full
+    interval: 15s
+    input_series:
+      - series: 'node_memory_MemAvailable_bytes{instance="spark", job="node"}'
+        values: '3x60'
+      - series: 'node_memory_MemTotal_bytes{instance="spark", job="node"}'
+        values: '100x60'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: HostMemoryHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, job: node, instance: spark}
+            exp_annotations:
+              summary: "Memory above 85 % on spark"
+              description: "97% of unified (CPU + GPU) memory is in use (baseline about 25 %)."
+          - exp_labels: {severity: critical, job: node, instance: spark}
+            exp_annotations:
+              summary: "Memory above 95 % on spark"
+              description: "97% of unified memory is in use. The OOM killer is close."
