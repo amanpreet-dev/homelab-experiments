@@ -24,6 +24,9 @@ Run a local LLM on home hardware the way you would run it in production, and wri
 | 5 | Grafana dashboard | done (2026-12-18) |
 | 6 | Alerts | done (2026-12-20) |
 | 7 | Failure injection | done (2026-12-20) |
+| 8 | Diagnosis agent (read-only tools, local model) | next |
+| 9 | Human-approved remediation, end-to-end failure test | planned |
+| - | Performance experiment and a second model | planned |
 
 ## Phase 0 notes
 
@@ -154,6 +157,10 @@ p50 about 37 ms, roughly 24 tokens/s, prefix cache hits 70 to 83 %, KV
 cache under 1 % (one request at a time), GPU 96 % at about 36 W and up to
 54 °C, no clock slowdown. Prometheus scrapes take 10 to 50 ms.
 
+The dashboard under load (phase 7, 4 then 16 then 64 requests at once):
+
+![Overview and inference rows during the load test](images/phase7-load-overview.png)
+
 ## Phase 6 notes
 
 23 alert rules in [`monitoring/rules/exp00-alerts.yml`](monitoring/rules/exp00-alerts.yml),
@@ -186,6 +193,16 @@ that was supposed to fire did, and nothing else fired with it.
 | 4. Load | `scripts/phase7-load.py` at 4, 16 and 64 concurrent requests, 3 min each | 0 errors, nothing queued (table below). |
 | 5. Memory pressure | A container capped at 80 GB holding 76 GiB for 13 min | Memory went from 30 to 106 of 121 GiB (87 %). `HostMemoryHigh` fired after 10 min, cleared when the container exited. Swap untouched. |
 
+Test 1, vLLM stopped: one critical alert, nothing else.
+
+![Alertmanager showing InferenceServiceDown](images/phase7-alert-inference-service-down.png)
+
+Test 5, memory held at 87 % for 13 minutes, and the warning that fired after the 10-minute window:
+
+![Memory used during the pressure test](images/phase7-memory-pressure.png)
+
+![Prometheus showing HostMemoryHigh firing](images/phase7-alert-host-memory-high.png)
+
 Load results (Qwen3-4B, prompts `medium`, `long`, `technical`):
 
 | Concurrent | TTFT p50 / p95 | Per request | Total output |
@@ -205,13 +222,18 @@ What I learned:
 - **GPU utilisation is not a load signal.** It read 96 % with 1 request
   and with 64, while throughput differed by about 48x. Power (32 W at 4,
   about 37 W at 16, 50 to 65 W at 64) followed the real load.
+
+  ![Model and GPU rows during the load test](images/phase7-load-model-gpu.png)
 - **Batching is nearly free on this model.** Up to 16 requests the time
   between tokens stayed around 37 ms. The KV cache (104,656 tokens) never
   went above about 45 %.
-- **`for:` windows matter.** At 64 requests the p95 time to first token
-  was well over the 0.25 s threshold, but only for 3 minutes, so
-  `InferenceSlowFirstToken` (10 min) never fired. That is the intended
-  behaviour for a short burst.
+- **vLLM's own latency is not what the user sees.** At 64 requests the
+  load script measured a p95 time to first token of 1.46 s, but vLLM's
+  metric (which the dashboard and `InferenceSlowFirstToken` use) stayed
+  around 0.24 s, just under the 0.25 s threshold. The alert never even
+  went pending. The extra second is spent outside vLLM's timer, most
+  likely in its API server streaming 64 responses at once. Not proven
+  yet, but it means this alert can miss what users feel.
 - GPU temperature reached about 70 °C under the heaviest load, 10 °C
   under the `GpuHot` threshold.
 - **Open question: 4 requests ran faster each than 1.** About 29 tok/s
