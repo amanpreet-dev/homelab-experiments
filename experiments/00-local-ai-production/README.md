@@ -190,7 +190,7 @@ Load results (Qwen3-4B, prompts `medium`, `long`, `technical`):
 
 | Concurrent | TTFT p50 / p95 | Per request | Total output |
 |-----------:|---------------:|------------:|-------------:|
-| 1 (phase 2) | 47 / 59 ms | ~24 tok/s | ~24 tok/s |
+| 1 | 60 / 78 ms | 24.1 tok/s | 24.0 tok/s |
 | 4 | 104 / 166 ms | 29.1 tok/s | 111 tok/s |
 | 16 | 118 / 412 ms | 26.2 tok/s | 408 tok/s |
 | 64 | 176 / 1,463 ms | 19.3 tok/s | 1,154 tok/s |
@@ -214,6 +214,13 @@ What I learned:
   behaviour for a short burst.
 - GPU temperature reached about 70 °C under the heaviest load, 10 °C
   under the `GpuHot` threshold.
+- **Open question: 4 requests ran faster each than 1.** About 29 tok/s
+  per request at 4, against 24 alone, for every prompt. A control run
+  with 1 request on the same day gave 24.1 tok/s, so it isn't the restart.
+  The SM clock was the same within 2 %, so it isn't GPU boost either.
+  My guess is memory clock scaling with load (decode is limited by memory
+  bandwidth, and GB10 doesn't report its memory clock), or a fixed
+  per-step overhead in vLLM that more requests hide. Not proven.
 
 ## Run it (phase 1)
 
