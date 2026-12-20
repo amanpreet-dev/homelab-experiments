@@ -22,8 +22,8 @@ Run a local LLM on home hardware the way you would run it in production, and wri
 | 3 | Inference metrics | done (2026-12-18) |
 | 4 | Prometheus on a separate monitoring node | done (2026-12-18) |
 | 5 | Grafana dashboard | done (2026-12-18) |
-| 6 | Alerts | in progress |
-| 7 | Failure injection | planned |
+| 6 | Alerts | done (2026-12-20) |
+| 7 | Failure injection | done (2026-12-20) |
 
 ## Phase 0 notes
 
@@ -154,6 +154,67 @@ p50 about 37 ms, roughly 24 tokens/s, prefix cache hits 70 to 83 %, KV
 cache under 1 % (one request at a time), GPU 96 % at about 36 W and up to
 54 °C, no clock slowdown. Prometheus scrapes take 10 to 50 ms.
 
+## Phase 6 notes
+
+23 alert rules in [`monitoring/rules/exp00-alerts.yml`](monitoring/rules/exp00-alerts.yml),
+each with its threshold reason in [`decisions.md`](decisions.md), and
+14 unit tests next to them (`promtool test rules`). Alertmanager runs
+with no notification channel yet: alerts show in its UI and in the
+dashboard's "Alerts" table.
+
+- The three "down" alerts (vLLM, node_exporter, the whole node) are
+  written so only one fires. Both jobs go through the same gateway, so
+  "both down" means gateway, network or host, not two separate problems.
+- `ScrapeTargetMissing` exists because of phase 4: a targets file
+  Prometheus can't read gives no error, just no targets.
+- Latency alerts only evaluate while there is traffic. With no requests
+  the rates are 0/0 and nothing fires.
+- There is no GPU memory alert. GB10 doesn't report it, so host memory
+  and KV cache cover it.
+
+## Phase 7 notes
+
+Five controlled failures, run one at a time on 2026-12-20. Every alert
+that was supposed to fire did, and nothing else fired with it.
+
+| Test | What I did | What happened |
+|------|------------|---------------|
+| 1. Stop vLLM | `docker compose stop vllm` | `InferenceServiceDown` firing 73 s later. The gateway log shows 502 for `/metrics/vllm` and 200 for `/metrics/node`. |
+| 3. Restart vLLM | `docker compose start vllm` | Serving again in 45 s (weights load in 3.2 s from cache). Alert cleared. |
+| 2. Stop node_exporter | `docker compose stop node-exporter` | `NodeExporterDown` fired. GPU and system panels went blank, inference panels kept working. |
+| 2b. Stop the GPU script | `docker compose stop gpu-metrics` | `GpuMetricsStale` firing 2 min 14 s later. |
+| 4. Load | `scripts/phase7-load.py` at 4, 16 and 64 concurrent requests, 3 min each | 0 errors, nothing queued (table below). |
+| 5. Memory pressure | A container capped at 80 GB holding 76 GiB for 13 min | Memory went from 30 to 106 of 121 GiB (87 %). `HostMemoryHigh` fired after 10 min, cleared when the container exited. Swap untouched. |
+
+Load results (Qwen3-4B, prompts `medium`, `long`, `technical`):
+
+| Concurrent | TTFT p50 / p95 | Per request | Total output |
+|-----------:|---------------:|------------:|-------------:|
+| 1 (phase 2) | 47 / 59 ms | ~24 tok/s | ~24 tok/s |
+| 4 | 104 / 166 ms | 29.1 tok/s | 111 tok/s |
+| 16 | 118 / 412 ms | 26.2 tok/s | 408 tok/s |
+| 64 | 176 / 1,463 ms | 19.3 tok/s | 1,154 tok/s |
+
+What I learned:
+
+- **A stopped exporter can look healthy.** node_exporter keeps serving
+  the last `gpu.prom` after the GPU script stops, so the values freeze
+  instead of disappearing. The dashboard's "GPU exporter" tile only
+  checked "did the last reading work?" and would have stayed green. It
+  now also checks that the reading is under 60 s old.
+- **GPU utilisation is not a load signal.** It read 96 % with 1 request
+  and with 64, while throughput differed by about 48x. Power (32 W at 4,
+  about 37 W at 16, 50 to 65 W at 64) followed the real load.
+- **Batching is nearly free on this model.** Up to 16 requests the time
+  between tokens stayed around 37 ms. The KV cache (104,656 tokens) never
+  went above about 45 %.
+- **`for:` windows matter.** At 64 requests the p95 time to first token
+  was well over the 0.25 s threshold, but only for 3 minutes, so
+  `InferenceSlowFirstToken` (10 min) never fired. That is the intended
+  behaviour for a short burst.
+- GPU temperature reached about 70 °C under the heaviest load, 10 °C
+  under the `GpuHot` threshold.
+
 ## Run it (phase 1)
 
 On the inference node:
@@ -237,6 +298,18 @@ Alertmanager is at `http://localhost:9093` through the SSH tunnel
 (add `-L 9093:127.0.0.1:9093`). Prometheus lists every rule and its
 state under Alerts. The dashboard's "Alerts" table shows anything
 pending or firing.
+
+## Run it (phase 7: load)
+
+On the inference node:
+
+```bash
+python3 scripts/phase7-load.py --concurrency 16 --duration 180
+```
+
+N workers send requests back to back for the given time. Each request is
+one row in `results/load/load-<UTC time>-c<N>.csv`, and a summary is
+printed at the end. Ctrl+C stops early and still writes the CSV.
 
 ## Results
 

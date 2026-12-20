@@ -102,7 +102,7 @@
       "type": "stat",
       "id": 3,
       "title": "GPU exporter",
-      "description": "Did the last nvidia-smi reading work? 1 = yes, 0 = the exporter is broken (not the GPU).",
+      "description": "Is the GPU data fresh? 1 = the last nvidia-smi reading worked and is under 60 s old. 0 = the exporter is broken or stopped (not the GPU). Phase 7 showed why the age check matters: a stopped exporter leaves its last file behind.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -120,7 +120,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "gpu_scrape_success{instance=\"spark\"}",
+          "expr": "gpu_scrape_success{instance=\"spark\"} * (time() - gpu_scrape_timestamp_seconds{instance=\"spark\"} < bool 60)",
           "legendFormat": ""
         }
       ],
